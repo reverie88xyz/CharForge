@@ -24,9 +24,6 @@ The dev server listens on port 8080.
 
 `npm run typecheck` and `npm run build` check the project.
 
-## On a phone
-
-CharGen is a web app. This repository does not include an Android APK. On a phone, open the running app in Chrome and use **Add to Home screen**. Narrow screens switch between Desk, Write, and Card.
 
 Forging, editing, and export run in the browser. The optional rewrite step calls a server function and needs the app server, not a standalone package.
 
