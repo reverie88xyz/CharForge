@@ -1,4 +1,4 @@
-# CharGen
+# CharForge
 
 Browser studio for SillyTavern character cards. Write a premise, forge a card on this device, edit every field, then export a PNG with the card embedded or a JSON file.
 
