@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import { Copy, Download, Plus, Trash2, Undo2, Upload } from "lucide-react";
 import { Editor } from "@/components/card-forge/editor";
 import { Preview } from "@/components/card-forge/preview";
-import { Button, panel } from "@/components/card-forge/ui";
+import { Button, panel, TextInput } from "@/components/card-forge/ui";
+import { loadEndpoint, saveEndpoint, type EndpointSettings } from "@/lib/cards/endpoint";
+import { MODEL_GROUPS, presetById } from "@/lib/cards/models";
 import { SEEDS } from "@/lib/cards/seeds";
 import { downloadJson, downloadPng, readCardFile } from "@/lib/cards/files";
 import { polishCard } from "@/lib/cards/polish";
@@ -112,14 +114,39 @@ function ForgeBox() {
   const meta = readMeta(snap.active.fields);
   const [concept, setConcept] = useState(meta.concept);
   const [busy, setBusy] = useState(false);
+  const [endpoint, setEndpoint] = useState<EndpointSettings>({ choice: "", baseUrl: "", apiKey: "", model: "" });
   useEffect(() => {
     setConcept(readMeta(snap.active.fields).concept);
   }, [snap.activeId]);
+  useEffect(() => {
+    setEndpoint(loadEndpoint());
+  }, []);
+
+  function updateEndpoint(patch: Partial<EndpointSettings>) {
+    setEndpoint((prev) => {
+      const next = { ...prev, ...patch };
+      saveEndpoint(next);
+      return next;
+    });
+  }
+
+  function chooseModel(choice: string) {
+    if (choice === "custom") {
+      updateEndpoint({ choice, baseUrl: "", model: "" });
+      return;
+    }
+    const preset = presetById(choice);
+    if (!preset) {
+      updateEndpoint({ choice: "", baseUrl: "", model: "" });
+      return;
+    }
+    updateEndpoint({ choice, baseUrl: preset.baseUrl, model: preset.model });
+  }
 
   return (
     <section className={panel}>
       <h2 className="font-display text-xl leading-tight">New from a premise</h2>
-      <p className="mt-2 text-sm text-muted">One concrete sentence. The local forge is instant. Grok rewrites the open card.</p>
+      <p className="mt-2 text-sm text-muted">One concrete sentence. The local forge is instant. Rewrite uses the endpoint below.</p>
       <textarea
         value={concept}
         onChange={(event) => setConcept(event.target.value)}
@@ -152,6 +179,69 @@ function ForgeBox() {
         ))}
       </div>
       <div className="mt-3 flex flex-col gap-2">
+        <label className="flex flex-col gap-1">
+          <span className="text-sm text-muted">Model</span>
+          <select
+            value={endpoint.choice}
+            onChange={(event) => chooseModel(event.target.value)}
+            className="h-11 w-full rounded-md border border-line bg-bg px-3 text-sm"
+          >
+            <option value="">Choose a model</option>
+            <option value="custom">Custom API</option>
+            {MODEL_GROUPS.map((group) => (
+              <optgroup key={group.label} label={group.label}>
+                {group.models.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </label>
+        {endpoint.choice === "custom" ? (
+          <>
+            <label className="flex flex-col gap-1">
+              <span className="text-sm text-muted">Base URL</span>
+              <TextInput
+                value={endpoint.baseUrl}
+                onChange={(event) => updateEndpoint({ baseUrl: event.target.value })}
+                placeholder="https://api.example.com/v1"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-sm text-muted">Model id</span>
+              <TextInput
+                value={endpoint.model}
+                onChange={(event) => updateEndpoint({ model: event.target.value })}
+                placeholder="The id that server expects"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+              />
+            </label>
+          </>
+        ) : null}
+        {endpoint.choice ? (
+          <label className="flex flex-col gap-1">
+            <span className="text-sm text-muted">API key</span>
+            <TextInput
+              type="password"
+              value={endpoint.apiKey}
+              onChange={(event) => updateEndpoint({ apiKey: event.target.value })}
+              placeholder="sk-…"
+              autoComplete="off"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+            />
+          </label>
+        ) : null}
+      </div>
+      <div className="mt-3 flex flex-col gap-2">
         <Button variant="primary" onClick={() => forgeFromPremise(concept)}>
           Forge locally
         </Button>
@@ -165,7 +255,7 @@ function ForgeBox() {
               return;
             }
             setBusy(true);
-            setStatus("Asking Grok for a draft…");
+            setStatus("Asking the model for a draft…");
             try {
               const result = await polishCard({
                 data: {
@@ -173,18 +263,21 @@ function ForgeBox() {
                   tone: snap.tone,
                   detail: snap.detail,
                   name: snap.active.id.startsWith("seed-") ? undefined : snap.active.fields.name || undefined,
+                  baseUrl: endpoint.baseUrl,
+                  apiKey: endpoint.apiKey,
+                  model: endpoint.model,
                 },
               });
               if (!result.ok) setStatus(result.error);
               else applyPolish(trimmed, result.fields);
             } catch {
-              setStatus("Grok didn't answer in time. The desk is unchanged.");
+              setStatus("The model didn't answer in time. The desk is unchanged.");
             } finally {
               setBusy(false);
             }
           }}
         >
-          {busy ? "Writing…" : "Rewrite with Grok"}
+          {busy ? "Writing…" : "Rewrite"}
         </Button>
       </div>
       <div className="mt-4 flex flex-col gap-2">

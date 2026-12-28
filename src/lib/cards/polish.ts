@@ -6,6 +6,9 @@ const InputZ = z.object({
   tone: z.enum(["dry", "warm", "mythic", "tender", "sharp"]),
   detail: z.enum(["short", "full"]),
   name: z.string().max(80).optional(),
+  baseUrl: z.string().trim().max(300).optional(),
+  apiKey: z.string().max(500).optional(),
+  model: z.string().trim().max(120).optional(),
 });
 
 export type PolishedDraft =
@@ -85,7 +88,7 @@ function fromModel(value: unknown): PolishedDraft {
   const description = clip(data.description, 4500);
   const first_mes = clip(data.first_mes ?? data.first_message ?? data.greeting, 3500);
   if (!name || !description || !first_mes) {
-    return { ok: false, error: "Grok's draft was missing a name, description, or opening. The local draft is unchanged." };
+    return { ok: false, error: "The draft was missing a name, description, or opening. The local card is unchanged." };
   }
   const book = data.character_book;
   const loreSource = Array.isArray(data.lore)
@@ -114,15 +117,24 @@ function fromModel(value: unknown): PolishedDraft {
 export const polishCard = createServerFn({ method: "POST" })
   .validator((input: unknown) => InputZ.parse(input))
   .handler(async ({ data }): Promise<PolishedDraft> => {
-    const apiKey = process.env.XAI_API_KEY;
-    if (!apiKey) return { ok: false, error: "Grok polish is not available here. The local forge still works." };
+    const customUrl = data.baseUrl?.trim() ?? "";
+    const customKey = data.apiKey?.trim() ?? "";
+    const model = data.model?.trim() ?? "";
+    if (!model) return { ok: false, error: "Choose a model. Nothing is selected by default." };
+    if (!customUrl) return { ok: false, error: "Add the base URL for that model." };
+
+    const resolved = resolveChatUrl(customUrl);
+    if (!resolved.ok) return resolved;
+    if (!customKey && !resolved.local) {
+      return { ok: false, error: "Add an API key for that URL. The local forge still works." };
+    }
 
     const length =
       data.detail === "short"
         ? "Description under 80 words. Opening under 90 words."
         : "Description under 130 words. Opening under 110 words.";
     const body = {
-      model: "grok-4.5",
+      model,
       temperature: 0.7,
       max_tokens: 1400,
       messages: [
@@ -145,31 +157,79 @@ Rules:
       ],
     };
 
-    let res = await fetch("https://api.x.ai/v1/chat/completions", {
-      method: "POST",
-      signal: AbortSignal.timeout(40000),
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok && res.status !== 401 && res.status !== 429) {
-      const retry = { ...body };
-      delete (retry as { response_format?: unknown }).response_format;
-      res = await fetch("https://api.x.ai/v1/chat/completions", {
+    let res: Response;
+    try {
+      res = await fetch(resolved.url, {
         method: "POST",
-        signal: AbortSignal.timeout(40000),
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify(retry),
+        redirect: "error",
+        signal: AbortSignal.timeout(45000),
+        headers: {
+          "Content-Type": "application/json",
+          ...(customKey ? { Authorization: `Bearer ${customKey}` } : {}),
+        },
+        body: JSON.stringify(body),
       });
+    } catch {
+      return { ok: false, error: "Could not reach that URL. The local card is unchanged." };
     }
-    if (!res.ok) return { ok: false, error: `Grok could not draft this (${res.status}). The local forge is unchanged.` };
+    if (!res.ok) return { ok: false, error: `The model refused the draft (${res.status}). The local card is unchanged.` };
 
-    const payload = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+    let payload: { choices?: { message?: { content?: string } }[] };
+    try {
+      payload = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+    } catch {
+      return { ok: false, error: "The model answered, but not in card JSON. The local card is unchanged." };
+    }
     const text = payload.choices?.[0]?.message?.content ?? "";
     const parsed = parseModelJson(text);
     if (!parsed) {
       console.error("[card-forge] unparsed model text", text.slice(0, 240));
-      return { ok: false, error: "Grok answered, but not in card JSON. Try again, or keep the local draft." };
+      return { ok: false, error: "The model answered, but not in card JSON. The local card is unchanged." };
     }
     return fromModel(parsed);
   });
+
+function resolveChatUrl(base: string): { ok: true; url: string; local: boolean } | { ok: false; error: string } {
+  let parsed: URL;
+  try {
+    parsed = new URL(base);
+  } catch {
+    return { ok: false, error: "That URL is not valid." };
+  }
+  if (parsed.username || parsed.password) return { ok: false, error: "Put the key in the API key field, not the URL." };
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const local = host === "localhost" || host === "127.0.0.1" || host === "::1" || isPrivateIpv4(host);
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && local)) {
+    return { ok: false, error: "Use https. http is only allowed for a local server." };
+  }
+  if (isBlockedHost(host)) return { ok: false, error: "That address is not allowed." };
+
+  const trimmed = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
+  const url = trimmed.endsWith("/chat/completions")
+    ? trimmed
+    : trimmed.endsWith("/v1")
+      ? `${trimmed}/chat/completions`
+      : `${trimmed}/v1/chat/completions`;
+  return { ok: true, url, local };
+}
+
+function isPrivateIpv4(host: string) {
+  const parts = host.split(".").map((part) => Number(part));
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
+  const [a, b] = parts;
+  if (a === 10) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  return false;
+}
+
+function isBlockedHost(host: string) {
+  if (host === "metadata.google.internal") return true;
+  const parts = host.split(".").map((part) => Number(part));
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part))) return false;
+  const [a, b] = parts;
+  if (a === 0) return true;
+  if (a === 169 && b === 254) return true;
+  return false;
+}
 
